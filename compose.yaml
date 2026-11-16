@@ -1,0 +1,14 @@
+services:
+  floci:
+    image: floci/floci:2.2.0
+    ports:
+      - "4566:4566"
+    volumes:
+      - floci-data:/app/data
+
+volumes:
+  floci-data:
+
+networks:
+  default:
+    name: quotes-net
