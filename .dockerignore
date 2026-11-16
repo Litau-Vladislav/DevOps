@@ -3,3 +3,7 @@
 __pycache__
 *.py[cod]
 out/
+infra/
+compose.yaml
+.terraform
+*.tfstate*

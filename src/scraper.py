@@ -1,6 +1,5 @@
 import json
 import os
-import time
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -70,8 +69,6 @@ def main() -> None:
 
     print(f"Saved {len(quotes)} quotes to {OUTPUT}")
 
-
-print("test")
 
 if __name__ == "__main__":
     main()
