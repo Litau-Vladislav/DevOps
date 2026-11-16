@@ -1,6 +1,55 @@
 IMAGE := quotes-scraper:latest
 COMPOSE := docker compose
 FLOCI_URL := http://localhost:4566
+TF_IMAGE := hashicorp/terraform:1.9.8
+TF_DIR := infra
+TF_NETWORK := quotes-net
+TF_INIT_NETWORK := host
+TF_ENDPOINT := http://floci:4566
+TF_USER := $(shell id -u):$(shell id -g)
+TF_PLUGIN_DIR := .tf-plugins
+TF_PROVIDER_VERSION := 6.68.0
+TF_PROVIDER_MIRROR := https://hashicorp-releases.yandexcloud.net
+TF_PROVIDER_PATH := registry.terraform.io/hashicorp/aws
+TF_PROVIDER_ZIP := terraform-provider-aws_$(TF_PROVIDER_VERSION)_linux_amd64.zip
+
+# Common part of every Terraform container run:
+# - bind mount keeps state and lock file in the repo (state is gitignored)
+# - --user prevents root-owned files in the mounted folder
+# - HOME=/tmp gives that user a writable home
+# - CHECKPOINT_DISABLE skips HashiCorp version-check network calls
+TF_BASE = docker run --rm \
+	--user "$(TF_USER)" \
+	-e HOME=/tmp \
+	-e CHECKPOINT_DISABLE=1 \
+	--volume "$(CURDIR)/$(TF_DIR):/infra" \
+	--workdir /infra
+
+# Runs that talk to the cloud: attached to compose network, endpoint overridden.
+TF_CLOUD = $(TF_BASE) --network $(TF_NETWORK) -e TF_VAR_endpoint_url=$(TF_ENDPOINT)
+
+TF_PLUGIN_DIR := .tf-plugins
+
+.PHONY: tf-status tf-mirror tf-reset
+
+# Show what is actually on disk: lock file vs provider binary vs mirror.
+tf-status:
+	@echo "--- infra ---"
+	@ls -la $(TF_DIR)
+	@echo "--- provider binaries ---"
+	@find $(TF_DIR)/.terraform -name 'terraform-provider-*' -type f 2>/dev/null || true
+	@echo "--- local mirror ---"
+	@ls -la $(TF_PLUGIN_DIR) 2>/dev/null || echo "(mirror is empty)"
+
+tf-mirror:
+	mkdir -p "$(TF_PLUGIN_DIR)/$(TF_PROVIDER_PATH)"
+	curl -fL --retry 3 \
+		-o "$(TF_PLUGIN_DIR)/$(TF_PROVIDER_PATH)/$(TF_PROVIDER_ZIP)" \
+		"$(TF_PROVIDER_MIRROR)/terraform-provider-aws/$(TF_PROVIDER_VERSION)/$(TF_PROVIDER_ZIP)"
+	@ls -lh "$(TF_PLUGIN_DIR)/$(TF_PROVIDER_PATH)"
+
+tf-reset:
+	rm -rf "$(TF_DIR)/.terraform" "$(TF_DIR)/.terraform.lock.hcl"
 
 .PHONY: build run clean ci
 
@@ -60,3 +109,38 @@ floci-down:
 # Smoke check: ask SQS for the queue list via the AWS wire protocol.
 check-floci: floci-up
 	@curl -s "$(FLOCI_URL)/?Action=ListQueues"; echo
+
+.PHONY: check-tf-network tf-init tf-fmt provision destroy
+
+check-tf-network:
+	@curl -fsSL -o /dev/null \
+		-w "mirror HTTP status: %{http_code}\nfinal URL: %{url_effective}\n" \
+		"$(TF_PROVIDER_MIRROR)/terraform-provider-aws/$(TF_PROVIDER_VERSION)/terraform-provider-aws_$(TF_PROVIDER_VERSION)_SHA256SUMS"
+
+tf-init:
+	@if find "$(TF_DIR)/.terraform/providers" -name 'terraform-provider-*' -type f 2>/dev/null | grep -q .; then \
+		echo "Terraform: provider already installed, skipping init"; \
+	elif [ -d "$(TF_PLUGIN_DIR)" ] && find "$(TF_PLUGIN_DIR)" -name '*.zip' 2>/dev/null | grep -q .; then \
+		echo "Terraform: initializing offline from local mirror"; \
+		$(TF_BASE) --volume "$(CURDIR)/$(TF_PLUGIN_DIR):/plugins:ro" \
+			"$(TF_IMAGE)" init -input=false -plugin-dir=/plugins; \
+	else \
+		echo "Terraform: initializing from registry (internet required)"; \
+		$(TF_BASE) --network $(TF_INIT_NETWORK) "$(TF_IMAGE)" init -input=false; \
+	fi
+
+# Format .tf files in place.
+tf-fmt:
+	$(TF_BASE) "$(TF_IMAGE)" fmt -recursive
+
+# Start the local cloud, then create/refresh bucket + queue.
+# Second run must print "No changes" - that is the required idempotency.
+provision: floci-up tf-init
+	$(TF_CLOUD) "$(TF_IMAGE)" apply -auto-approve -input=false
+
+# Delete Terraform resources, then stop the cloud.
+# Floci is started first because Terraform needs the API to delete things.
+# With an empty state destroy is a no-op, so the second run also succeeds.
+destroy: floci-up tf-init
+	$(TF_CLOUD) "$(TF_IMAGE)" destroy -auto-approve -input=false
+	$(COMPOSE) down

@@ -7,3 +7,4 @@ infra/
 compose.yaml
 .terraform
 *.tfstate*
+.tf-plugins/
