@@ -144,3 +144,17 @@ provision: floci-up tf-init
 destroy: floci-up tf-init
 	$(TF_CLOUD) "$(TF_IMAGE)" destroy -auto-approve -input=false
 	$(COMPOSE) down
+
+.PHONY: lock sync check-deps
+
+# Regenerate uv.lock after changing dependencies in pyproject.toml.
+lock:
+	uv lock
+
+# Install dependencies locally for development.
+sync:
+	uv sync --locked
+
+check-deps: build
+	docker run --rm --entrypoint /app/.venv/bin/python "$(IMAGE)" \
+		-c 'import boto3; print("boto3", boto3.__version__)'
