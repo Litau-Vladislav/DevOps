@@ -12,6 +12,19 @@ TF_PROVIDER_VERSION := 6.68.0
 TF_PROVIDER_MIRROR := https://hashicorp-releases.yandexcloud.net
 TF_PROVIDER_PATH := registry.terraform.io/hashicorp/aws
 TF_PROVIDER_ZIP := terraform-provider-aws_$(TF_PROVIDER_VERSION)_linux_amd64.zip
+WORKER := quotes-worker
+AWS_REGION := us-east-1
+QUOTES_URL ?=
+RESULT_KEY ?= result.json
+
+# Connection parameters are passed only via environment variables.
+AWS_ENV = -e AWS_ENDPOINT_URL=$(TF_ENDPOINT) \
+	-e AWS_DEFAULT_REGION=$(AWS_REGION) \
+	-e AWS_ACCESS_KEY_ID=test \
+	-e AWS_SECRET_ACCESS_KEY=test
+
+JOB_FLAGS = docker run --rm --network $(TF_NETWORK) $(AWS_ENV) -e RESULT_KEY="$(RESULT_KEY)"
+JOB_PY = --entrypoint /app/.venv/bin/python "$(IMAGE)"
 
 # Common part of every Terraform container run:
 # - bind mount keeps state and lock file in the repo (state is gitignored)
@@ -28,7 +41,52 @@ TF_BASE = docker run --rm \
 # Runs that talk to the cloud: attached to compose network, endpoint overridden.
 TF_CLOUD = $(TF_BASE) --network $(TF_NETWORK) -e TF_VAR_endpoint_url=$(TF_ENDPOINT)
 
-TF_PLUGIN_DIR := .tf-plugins
+.PHONY: deploy run logs run-local stop-worker
+
+# Build the image, ensure infrastructure exists, then (re)start the worker.
+# Queue URL and bucket name come from Terraform outputs, not from hardcode.
+deploy: build provision stop-worker
+	@set -eu; \
+	bucket=$$($(TF_CLOUD) "$(TF_IMAGE)" output -raw bucket_name); \
+	queue=$$($(TF_CLOUD) "$(TF_IMAGE)" output -raw queue_url); \
+	queue="$(TF_ENDPOINT)/$${queue#*://*/}"; \
+	echo "Worker polls $$queue and writes to s3://$$bucket"; \
+	docker run -d --init --name $(WORKER) \
+		--network $(TF_NETWORK) \
+		$(AWS_ENV) \
+		-e QUEUE_URL="$$queue" \
+		-e BUCKET_NAME="$$bucket" \
+		-e QUOTES_URL="$(QUOTES_URL)" \
+		"$(IMAGE)"
+
+run: deploy
+	@set -eu; \
+	bucket=$$($(TF_CLOUD) "$(TF_IMAGE)" output -raw bucket_name); \
+	queue=$$($(TF_CLOUD) "$(TF_IMAGE)" output -raw queue_url); \
+	queue="$(TF_ENDPOINT)/$${queue#*://*/}"; \
+	$(JOB_FLAGS) -e QUEUE_URL="$$queue" -e BUCKET_NAME="$$bucket" \
+		$(JOB_PY) src/jobs.py send; \
+	$(JOB_FLAGS) -e QUEUE_URL="$$queue" -e BUCKET_NAME="$$bucket" \
+	$(JOB_PY) src/jobs.py verify || { \
+		result=$$?; \
+		docker logs --tail 50 $(WORKER) >&2 || true; \
+		exit "$$result"; \
+	}
+
+# Show what the worker is doing.
+logs:
+	@docker logs --tail 50 $(WORKER)
+
+run-local: build
+	mkdir -p out
+	docker run --rm --init \
+		--volume "$(CURDIR)/out:/out" \
+		"$(IMAGE)"
+
+stop-worker:
+	@set -eu; \
+	worker_id=$$(docker container ls -aq --filter 'name=^/$(WORKER)$$'); \
+	if [ -n "$$worker_id" ]; then docker rm -f "$$worker_id"; fi
 
 .PHONY: tf-status tf-mirror tf-reset
 
@@ -51,29 +109,20 @@ tf-mirror:
 tf-reset:
 	rm -rf "$(TF_DIR)/.terraform" "$(TF_DIR)/.terraform.lock.hcl"
 
-.PHONY: build run clean ci
+.PHONY: build clean ci
 
 # Build the production image using Docker BuildKit.
 build:
 	DOCKER_BUILDKIT=1 docker build -t "$(IMAGE)" .
 
-# Build the image if needed, then run the scraper.
-# The output directory is mounted from the host.
-run: build
-	mkdir -p out
-	docker run --rm --init \
-		--volume "$(CURDIR)/out:/out" \
-		"$(IMAGE)"
 
-# Remove the image and generated output.
-# Keep Docker's build cache for future builds.
-clean:
+clean: stop-worker
 	@docker image rm -f "$(IMAGE)" >/dev/null 2>&1 || true
 	rm -rf out
 
-# Run the scraper and validate its JSON output.
-ci: run
-	python3 -c 'import json; from pathlib import Path; p = Path("out/result.json"); assert p.is_file() and p.stat().st_size > 0, "result.json is missing or empty"; data = json.loads(p.read_text(encoding="utf-8")); assert isinstance(data, list) and data, "JSON must contain a non-empty list"; required = {"text", "author", "tags"}; assert all(isinstance(item, dict) and required <= item.keys() for item in data), "Invalid quote structure"; print(f"Validated {len(data)} quotes")'
+# Use a bundled page so the CI run is independent of the public site's availability.
+ci: tf-plan
+	$(MAKE) run QUOTES_URL=file:///app/src/fixtures/quotes.html RESULT_KEY=ci-result.json
 
 .PHONY: check-network
 
@@ -110,7 +159,7 @@ floci-down:
 check-floci: floci-up
 	@curl -s "$(FLOCI_URL)/?Action=ListQueues"; echo
 
-.PHONY: check-tf-network tf-init tf-fmt provision destroy
+.PHONY: check-tf-network tf-init tf-fmt tf-check tf-plan provision destroy
 
 check-tf-network:
 	@curl -fsSL -o /dev/null \
@@ -133,6 +182,13 @@ tf-init:
 tf-fmt:
 	$(TF_BASE) "$(TF_IMAGE)" fmt -recursive
 
+tf-check: tf-init
+	$(TF_BASE) "$(TF_IMAGE)" fmt -check -recursive
+	$(TF_BASE) "$(TF_IMAGE)" validate
+
+tf-plan: tf-check floci-up
+	$(TF_CLOUD) "$(TF_IMAGE)" plan -input=false
+
 # Start the local cloud, then create/refresh bucket + queue.
 # Second run must print "No changes" - that is the required idempotency.
 provision: floci-up tf-init
@@ -141,7 +197,7 @@ provision: floci-up tf-init
 # Delete Terraform resources, then stop the cloud.
 # Floci is started first because Terraform needs the API to delete things.
 # With an empty state destroy is a no-op, so the second run also succeeds.
-destroy: floci-up tf-init
+destroy: stop-worker floci-up tf-init
 	$(TF_CLOUD) "$(TF_IMAGE)" destroy -auto-approve -input=false
 	$(COMPOSE) down
 

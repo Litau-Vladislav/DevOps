@@ -3,6 +3,8 @@
 __pycache__
 *.py[cod]
 out/
+.env
+.env.*
 infra/
 compose.yaml
 .terraform

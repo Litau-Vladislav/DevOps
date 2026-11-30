@@ -5,9 +5,12 @@ from pathlib import Path
 
 import boto3
 from botocore.config import Config
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import Page
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
-URL = "https://quotes.toscrape.com/scroll"
+URL = os.environ.get("QUOTES_URL") or "https://quotes.toscrape.com/scroll"
 OUTPUT = Path(os.environ.get("OUTPUT_FILE", "/out/result.json"))
 
 # Worker mode is enabled only when a queue is provided.
@@ -18,14 +21,40 @@ POLL_WAIT_SECONDS = int(os.environ.get("POLL_WAIT_SECONDS", "20"))
 VISIBILITY_TIMEOUT = int(os.environ.get("VISIBILITY_TIMEOUT", "300"))
 IDLE_TIMEOUT = int(os.environ.get("WORKER_IDLE_TIMEOUT", "0"))
 
+PAGE_LOAD_ATTEMPTS = 3
+TRANSIENT_NETWORK_ERRORS = (
+    "net::ERR_TIMED_OUT",
+    "net::ERR_CONNECTION_TIMED_OUT",
+    "net::ERR_CONNECTION_RESET",
+    "net::ERR_NETWORK_CHANGED",
+)
+
+
+def load_quotes_page(page: Page) -> None:
+    for attempt in range(1, PAGE_LOAD_ATTEMPTS + 1):
+        try:
+            page.goto(URL, wait_until="domcontentloaded", timeout=30000)
+            page.locator(".quote").first.wait_for(timeout=10000)
+            return
+        except PlaywrightError as exc:
+            retryable = isinstance(exc, PlaywrightTimeoutError) or any(
+                error in str(exc) for error in TRANSIENT_NETWORK_ERRORS
+            )
+            if not retryable or attempt == PAGE_LOAD_ATTEMPTS:
+                raise
+            print(
+                f"Quote page load failed on attempt {attempt}/{PAGE_LOAD_ATTEMPTS}: {exc}",
+                flush=True,
+            )
+            time.sleep(attempt)
+
 
 def scrape_quotes() -> list[dict]:
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         try:
             page = browser.new_page()
-            page.goto(URL, wait_until="domcontentloaded", timeout=60000)
-            page.locator(".quote").first.wait_for(timeout=30000)
+            load_quotes_page(page)
 
             previous_count = 0
             stable_rounds = 0
