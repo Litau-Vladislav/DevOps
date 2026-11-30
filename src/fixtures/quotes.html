@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Quotes scraper test fixture</title>
+    <style>
+      main { min-height: 120vh; }
+    </style>
+  </head>
+  <body>
+    <main id="quotes">
+      <article class="quote">
+        <p class="text">The first sample quote.</p>
+        <p class="author">Test Author</p>
+        <span class="tag">fixture</span>
+      </article>
+    </main>
+    <template id="next-quote">
+      <article class="quote">
+        <p class="text">The second sample quote loads after scrolling.</p>
+        <p class="author">Test Author</p>
+        <span class="tag">scroll</span>
+      </article>
+    </template>
+    <script>
+      window.addEventListener("scroll", () => {
+        const quote = document.getElementById("next-quote").content;
+        document.getElementById("quotes").append(quote.cloneNode(true));
+      }, { once: true });
+    </script>
+  </body>
+</html>
