@@ -1,0 +1,7 @@
+---
+- name: Создать постоянного администратора
+  hosts: lab
+  remote_user: lab-bootstrap
+  become: true
+  roles:
+    - bootstrap

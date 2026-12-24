@@ -1,0 +1,8 @@
+---
+- name: Развернуть скрапер, очередь и HTTP-сервер
+  hosts: lab
+  remote_user: admin
+  become: true
+  gather_facts: false
+  roles:
+    - scraper

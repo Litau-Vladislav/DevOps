@@ -1,0 +1,11 @@
+#cloud-config
+users:
+  - default
+  - name: lab-bootstrap
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    ssh_authorized_keys:
+      - __LAB_PUBLIC_KEY__
+packages:
+  - python3

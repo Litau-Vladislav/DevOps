@@ -1,0 +1,78 @@
+---
+- name: Установить сертификаты для apt
+  ansible.builtin.apt:
+    name: ca-certificates
+    state: present
+
+- name: Подготовить каталог ключей apt
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Скачать публичный ключ официального репозитория Docker
+  ansible.builtin.get_url:
+    url: "{{ docker_engine_repository }}/gpg"
+    dest: /etc/apt/keyrings/docker.asc
+    owner: root
+    group: root
+    mode: "0644"
+  register: docker_engine_key_download
+  # Истина завершает повторы, сохраняя исходный статус задачи.
+  until: >-
+    docker_engine_key_download is succeeded or
+    ((docker_engine_key_download.msg | default('') |
+    regex_search(docker_engine_transient_network_error)) is none and
+    (docker_engine_key_download.status_code | default(0) | int) not in [502, 503, 504])
+  retries: 4
+  delay: 5
+  notify: Обновить индексы apt
+
+- name: Настроить официальный репозиторий Docker для Ubuntu
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/docker.sources
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      Types: deb
+      URIs: {{ docker_engine_repository }}
+      Suites: {{ ansible_facts.distribution_release }}
+      Components: stable
+      Signed-By: /etc/apt/keyrings/docker.asc
+  notify: Обновить индексы apt
+
+- name: Проверить кандидатов всех пакетов Docker перед установкой
+  ansible.builtin.command:
+    argv: "{{ docker_engine_repository_command }}"
+    expand_argument_vars: false
+  register: docker_engine_repository_check
+  changed_when: docker_engine_repository_check.rc == 1
+  failed_when: docker_engine_repository_check.rc not in [0, 1]
+  notify: Обновить индексы apt
+
+- name: Обновить индексы перед первой установкой или при изменении репозитория
+  ansible.builtin.meta: flush_handlers
+
+- name: Установить Docker Engine и расширения
+  ansible.builtin.apt:
+    name: "{{ docker_engine_packages }}"
+    state: present
+  register: docker_engine_install
+  until: >-
+    docker_engine_install is succeeded or
+    ([docker_engine_install.msg | default(''), docker_engine_install.stderr | default('')] | join('\n') |
+    regex_search(docker_engine_permanent_apt_error)) is not none or
+    ([docker_engine_install.msg | default(''), docker_engine_install.stderr | default(''),
+    docker_engine_install.stdout | default('')] | join('\n') |
+    regex_search(docker_engine_transient_network_error)) is none
+  retries: 4
+  delay: 5
+
+- name: Запустить Docker и включить автоматический запуск
+  ansible.builtin.service:
+    name: docker
+    state: started
+    enabled: true

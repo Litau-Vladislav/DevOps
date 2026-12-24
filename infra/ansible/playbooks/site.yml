@@ -1,0 +1,16 @@
+---
+- name: Настроить Ubuntu для развёртывания
+  hosts: lab
+  remote_user: admin
+  become: true
+  pre_tasks:
+    - name: Убедиться, что отдельное SSH-подключение открыто от admin
+      ansible.builtin.command: id -un
+      become: false
+      register: lab_remote_identity
+      changed_when: false
+      failed_when: lab_remote_identity.stdout != 'admin'
+  roles:
+    - bootstrap
+    - ssh_hardening
+    - docker_engine

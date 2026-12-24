@@ -1,0 +1,61 @@
+---
+- name: Проверить обработку pending-сообщений после падения воркера
+  hosts: lab
+  remote_user: admin
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Провести проверку и восстановить штатный режим
+      block:
+        - name: Воспроизвести два падения и отправить дубликаты
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/timeout
+              - --kill-after=10s
+              - 240s
+              - /usr/bin/python3
+              - "{{ lab_application_path }}/deploy/fault_test.py"
+          register: lab_fault_result
+          changed_when: true
+
+        - name: Показать идентификаторы сообщений и результаты восстановления
+          ansible.builtin.debug:
+            var: lab_fault_result.stdout_lines
+
+      always:
+        - name: Найти только контейнер управляемого сбоя, включая незапущенный
+          ansible.builtin.command:
+            argv:
+              - docker
+              - ps
+              - --all
+              - --quiet
+              - --filter
+              - name=^/quotes-scraper-fault-worker$
+              - --filter
+              - label=com.docker.compose.project=quotes-scraper
+              - --filter
+              - label=com.docker.compose.service=worker
+          register: lab_fault_container
+          changed_when: false
+
+        - name: Удалить тестовый контейнер до запуска штатного воркера
+          ansible.builtin.command:
+            argv:
+              - docker
+              - rm
+              - --force
+              - "{{ lab_fault_container.stdout }}"
+          register: lab_fault_cleanup
+          changed_when: lab_fault_cleanup.rc == 0
+          failed_when: lab_fault_cleanup.rc != 0 and 'No such container' not in lab_fault_cleanup.stderr
+          when: lab_fault_container.stdout | length > 0
+
+        - name: Вернуть штатный воркер в рабочее состояние
+          community.docker.docker_compose_v2:
+            project_src: "{{ lab_application_path }}/deploy"
+            state: present
+            services:
+              - worker
+            build: never
+            pull: never

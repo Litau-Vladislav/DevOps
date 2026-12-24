@@ -1,0 +1,29 @@
+---
+- name: Отправить задание в Redis Streams
+  hosts: lab
+  remote_user: admin
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Добавить одно задание через внутреннюю сеть Compose
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - run
+          - --rm
+          - --no-deps
+          - -T
+          - worker
+          - python
+          - src/jobs.py
+          - send
+          - "{{ lab_job_id }}"
+          - "{{ lab_job_url }}"
+        chdir: "{{ lab_application_path }}/deploy"
+      register: lab_send_result
+      changed_when: true
+
+    - name: Показать идентификатор сообщения Redis
+      ansible.builtin.debug:
+        var: lab_send_result.stdout
