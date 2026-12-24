@@ -21,3 +21,22 @@ terraform.rc
 *.tfvars
 *.tfvars.json
 .tf-plugins/
+
+# Локальные данные виртуальной машины лабораторной
+.lab/
+
+# Учётные данные и секреты
+.netrc
+.npmrc
+secrets
+*.pem
+*.key
+
+# Локальные инструкции и учебные материалы
+/AGENTS.md
+/learn.md
+/task.md
+/LAB_GUIDE.md
+
+# Сгенерированные файлы Repomix
+repomix-output.xml

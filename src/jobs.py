@@ -1,112 +1,114 @@
-"""Job producer and result verifier used by make run and make ci."""
+"""Отправляет задания и проверяет состояние Redis и опубликованный JSON."""
 
+import argparse
+import hashlib
 import json
 import os
-import sys
 import time
+from pathlib import Path
+from urllib.error import URLError
+from urllib.parse import urlsplit
+from urllib.request import urlopen
 
-import boto3
-from botocore.config import Config
-from botocore.exceptions import ClientError
+from redis import Redis
 
-QUEUE_URL = os.environ["QUEUE_URL"]
-BUCKET_NAME = os.environ["BUCKET_NAME"]
-RESULT_KEY = os.environ.get("RESULT_KEY", "result.json")
-RESULT_WAIT_SECONDS = int(os.environ.get("RESULT_WAIT_SECONDS", "180"))
-REQUIRED_FIELDS = {"text", "author", "tags"}
+from storage import read_result, result_paths
+
+STREAM = "jobs"
+GROUP = "scrapers"
+RESULTS_DIR = Path(os.environ.get("RESULTS_DIR", "/results"))
+FIXTURE_URL = "file:///app/src/fixtures/quotes.html"
 
 
-def aws_client(service: str):
-    return boto3.client(
-        service,
-        endpoint_url=os.environ.get("AWS_ENDPOINT_URL") or None,
-        region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1"),
-        aws_access_key_id=os.environ.get("AWS_ACCESS_KEY_ID", "test"),
-        aws_secret_access_key=os.environ.get("AWS_SECRET_ACCESS_KEY", "test"),
-        config=Config(s3={"addressing_style": "path"}),
+def connect_redis() -> Redis:
+    return Redis.from_url(
+        os.environ.get("REDIS_URL", "redis://redis:6379/0"),
+        decode_responses=True,
+        socket_connect_timeout=3,
+        socket_timeout=3,
     )
 
 
-def drop_previous_result(s3) -> None:
-    """Remove an old object so verification cannot pass on a stale result."""
-    s3.delete_object(Bucket=BUCKET_NAME, Key=RESULT_KEY)
-    print(f"Removed previous s3://{BUCKET_NAME}/{RESULT_KEY}", flush=True)
+def validate_url(url: str) -> str:
+    parsed = urlsplit(url)
+    if url == FIXTURE_URL or (parsed.scheme in {"http", "https"} and parsed.hostname):
+        return url
+    raise ValueError("Укажите HTTP(S) URL или путь к встроенной фикстуре")
 
 
-def send() -> None:
-    s3 = aws_client("s3")
-    sqs = aws_client("sqs")
-    drop_previous_result(s3)
-    body = json.dumps({"key": RESULT_KEY})
-    response = sqs.send_message(QueueUrl=QUEUE_URL, MessageBody=body)
-    print(f"Sent one job: {response['MessageId']} body={body}", flush=True)
+def send(client: Redis, job_id: str, url: str) -> None:
+    result_paths(RESULTS_DIR, job_id)
+    print(client.xadd(STREAM, {"job_id": job_id, "url": validate_url(url)}))
 
 
-def read_result(s3) -> None:
-    deadline = time.monotonic() + RESULT_WAIT_SECONDS
-    while time.monotonic() < deadline:
+def snapshot(job_id: str) -> dict[str, int | str]:
+    path, temporary_path = result_paths(RESULTS_DIR, job_id)
+    content = read_result(path)
+    if temporary_path.exists():
+        raise ValueError(f"Остался временный файл {temporary_path.name}")
+    return {
+        "sha256": hashlib.sha256(content).hexdigest(),
+        "mtime_ns": path.stat().st_mtime_ns,
+    }
+
+
+def verify(client: Redis, job_id: str, timeout: float) -> None:
+    if timeout <= 0:
+        raise ValueError("Тайм-аут проверки должен быть положительным")
+    path, _ = result_paths(RESULTS_DIR, job_id)
+    deadline = time.monotonic() + timeout
+    last_error = "результат ещё не готов"
+    while (remaining := deadline - time.monotonic()) > 0:
         try:
-            obj = s3.get_object(Bucket=BUCKET_NAME, Key=RESULT_KEY)
-        except ClientError as exc:
-            if exc.response["Error"]["Code"] in {"NoSuchKey", "404"}:
-                time.sleep(2)
-                continue
-            raise
-
-        raw = obj["Body"].read().decode("utf-8")
-        if not raw.strip():
-            raise SystemExit("Result object is empty")
-        data = json.loads(raw)
-        if not isinstance(data, list) or not data:
-            raise SystemExit("Result JSON must be a non-empty list")
-        if not all(isinstance(q, dict) and REQUIRED_FIELDS <= q.keys() for q in data):
-            raise SystemExit("Invalid quote structure in result JSON")
-
-        print(
-            f"Validated {len(data)} quotes from s3://{BUCKET_NAME}/{RESULT_KEY}",
-            flush=True,
-        )
-        return
-
-    raise SystemExit(f"Result did not appear within {RESULT_WAIT_SECONDS}s")
-
-
-def assert_queue_empty(sqs) -> None:
-    names = [
-        "ApproximateNumberOfMessages",
-        "ApproximateNumberOfMessagesNotVisible",
-    ]
-    deadline = time.monotonic() + 30
-    while True:
-        attrs = sqs.get_queue_attributes(
-            QueueUrl=QUEUE_URL, AttributeNames=names
-        )["Attributes"]
-        visible = int(attrs["ApproximateNumberOfMessages"])
-        in_flight = int(attrs["ApproximateNumberOfMessagesNotVisible"])
-
-        if visible == 0 and in_flight == 0:
-            print("Queue is empty: processed message was deleted", flush=True)
+            metadata = snapshot(job_id)
+            with urlopen(f"http://nginx/{path.name}", timeout=min(3, remaining)) as response:
+                http_sha256 = hashlib.sha256(response.read()).hexdigest()
+            if http_sha256 != metadata["sha256"]:
+                raise ValueError("Тело ответа Nginx отличается от локального JSON")
+            if client.xpending(STREAM, GROUP)["pending"]:
+                raise ValueError("В consumer group остались pending-сообщения")
+        except (FileNotFoundError, URLError, TimeoutError, ValueError) as error:
+            last_error = str(error)
+            time.sleep(max(0, min(1, deadline - time.monotonic())))
+        else:
+            print(metadata["sha256"])
             return
-        if time.monotonic() >= deadline:
-            raise SystemExit(
-                f"Queue is not empty: visible={visible}, in_flight={in_flight}"
-            )
-        time.sleep(2)
+    raise SystemExit(f"Проверка {job_id} завершилась по тайм-ауту: {last_error}")
 
 
-def verify() -> None:
-    read_result(aws_client("s3"))
-    assert_queue_empty(aws_client("sqs"))
+def probe(client: Redis, job_id: str, message_id: str) -> None:
+    path, temporary_path = result_paths(RESULTS_DIR, job_id)
+    pending = client.xpending_range(STREAM, GROUP, message_id, message_id, count=1)
+    print(json.dumps({
+        "pending": pending,
+        "exists": path.exists(),
+        "temporary_exists": temporary_path.exists(),
+        "matching_files": sorted(item.name for item in RESULTS_DIR.glob(f"*{job_id}*")),
+        "result": snapshot(job_id) if path.exists() else None,
+    }))
 
 
 def main() -> None:
-    command = sys.argv[1] if len(sys.argv) > 1 else ""
-    if command == "send":
-        send()
-    elif command == "verify":
-        verify()
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    send_parser = commands.add_parser("send")
+    send_parser.add_argument("job_id")
+    send_parser.add_argument("url")
+    verify_parser = commands.add_parser("verify")
+    verify_parser.add_argument("job_id")
+    verify_parser.add_argument("timeout", type=float)
+    probe_parser = commands.add_parser("probe")
+    probe_parser.add_argument("job_id")
+    probe_parser.add_argument("message_id")
+    command = parser.parse_args()
+
+    client = connect_redis()
+    if command.command == "send":
+        send(client, command.job_id, command.url)
+    elif command.command == "verify":
+        verify(client, command.job_id, command.timeout)
     else:
-        raise SystemExit("usage: jobs.py send|verify")
+        probe(client, command.job_id, command.message_id)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,61 @@
+---
+- name: Проверить выполнение конкретного задания
+  hosts: lab
+  remote_user: admin
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Проверить файл, отсутствие временного результата и пустой XPENDING
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - run
+          - --rm
+          - --no-deps
+          - -T
+          - worker
+          - python
+          - src/jobs.py
+          - verify
+          - "{{ lab_job_id }}"
+          - "{{ lab_verify_timeout | string }}"
+        chdir: "{{ lab_application_path }}/deploy"
+      changed_when: false
+      register: lab_verified_file
+
+    - name: Проверить опубликованный HTTP-порт с управляющего узла
+      delegate_to: localhost
+      become: false
+      block:
+        - name: Получить JSON напрямую
+          ansible.builtin.uri:
+            url: "http://{{ hostvars[inventory_hostname].ansible_host }}/{{ lab_job_id }}.json"
+            status_code: 200
+            return_content: true
+            timeout: 5
+            use_proxy: false
+            follow_redirects: none
+          register: lab_published_result
+          failed_when: >-
+            (lab_published_result.status | default(0) | int) != 200
+            and not ((lab_wsl2 | default(false) | bool) and (lab_published_result.status | default(0) | int) == -1)
+
+        - name: Получить JSON по HTTP через Windows PowerShell
+          ansible.builtin.command:
+            expand_argument_vars: false
+            argv:
+              - "{{ ansible_playbook_python }}"
+              - "{{ playbook_dir }}/../../lab.py"
+              - windows-http-sha256
+              - "{{ hostvars[inventory_hostname].ansible_host }}"
+              - "{{ lab_job_id }}"
+          changed_when: false
+          register: lab_windows_result
+          when: (lab_published_result.status | int) == -1
+
+        - name: Сверить HTTP-ответ с проверенным файлом задания
+          ansible.builtin.assert:
+            that: >-
+              (lab_windows_result.stdout | trim if lab_windows_result is not skipped
+              else lab_published_result.content | hash('sha256')) == (lab_verified_file.stdout | trim)

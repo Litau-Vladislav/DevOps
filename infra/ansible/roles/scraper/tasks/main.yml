@@ -1,0 +1,101 @@
+---
+- name: Определить архитектуру Ubuntu на целевом сервере
+  ansible.builtin.command: dpkg --print-architecture
+  register: scraper_arch
+  changed_when: false
+
+- name: Получить имена образов из описания сервисов
+  ansible.builtin.set_fact:
+    scraper_platform: "linux/{{ scraper_arch.stdout | trim }}"
+    scraper_services: "{{ (lookup('ansible.builtin.file', playbook_dir + '/../../../deploy/compose.yaml') | from_yaml).services }}"
+
+- name: Подготовить образы в Docker управляющего узла
+  delegate_to: localhost
+  become: false
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ playbook_dir }}/../../prepare_images.py"
+      - "{{ scraper_platform }}"
+      - "{{ scraper_services | to_json }}"
+    expand_argument_vars: false
+  register: scraper_prepared
+  changed_when: scraper_prepared.rc == 0 and (scraper_prepared.stdout | from_json).changed
+
+- name: Запомнить контрольные суммы подготовленных образов
+  ansible.builtin.set_fact:
+    scraper_images: "{{ (scraper_prepared.stdout | from_json).images }}"
+
+- name: Сверить и доставить образы на сервер
+  ansible.builtin.include_tasks: image.yml
+  loop: "{{ scraper_images }}"
+  loop_control:
+    loop_var: scraper_image
+    label: "{{ scraper_image.name }}"
+
+- name: Подготовить каталоги приложения
+  ansible.builtin.file:
+    path: "{{ lab_application_path }}{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - ""
+    - /deploy
+    - /results
+
+- name: Доставить конфигурацию контейнеров
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../../{{ item }}"
+    dest: "{{ lab_application_path }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ scraper_application_files }}"
+  register: scraper_copied_files
+  notify: Применить новую версию приложения
+
+- name: Доставить сценарий проверки отказоустойчивости
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../../deploy/fault_test.py"
+    dest: "{{ lab_application_path }}/deploy/fault_test.py"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Вычислить ревизию развёртывания
+  ansible.builtin.set_fact:
+    scraper_deploy_revision: >-
+      {{ ((scraper_copied_files.results | map(attribute='checksum') | list)
+          + (scraper_images | map(attribute='fingerprint') | list)) | join(',') | hash('sha256') }}
+
+- name: Проверить наличие отметки об успешном развёртывании
+  ansible.builtin.stat:
+    path: "{{ lab_application_path }}/.deploy-revision"
+  register: scraper_revision_stat
+
+- name: Прочитать ревизию последнего успешного развёртывания
+  ansible.builtin.slurp:
+    src: "{{ lab_application_path }}/.deploy-revision"
+  register: scraper_previous_deploy
+  when: scraper_revision_stat.stat.exists
+
+- name: Повторить развёртывание ревизии без отметки об успехе
+  ansible.builtin.debug:
+    msg: Проверяется применение текущей ревизии контейнеров
+  changed_when: >-
+    (scraper_previous_deploy.content | default('') | b64decode) != scraper_deploy_revision
+  notify: Применить новую версию приложения
+
+- name: Применить изменившиеся образы и конфигурацию сервисов
+  ansible.builtin.meta: flush_handlers
+
+- name: Убедиться, что стек запущен
+  community.docker.docker_compose_v2:
+    project_src: "{{ lab_application_path }}/deploy"
+    state: present
+    build: never
+    pull: never
+    wait: true
+    wait_timeout: 90

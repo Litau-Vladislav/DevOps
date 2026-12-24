@@ -1,0 +1,20 @@
+---
+- name: Пересоздать контейнеры из доставленных образов
+  community.docker.docker_compose_v2:
+    project_src: "{{ lab_application_path }}/deploy"
+    state: present
+    build: never
+    pull: never
+    recreate: always
+    wait: true
+    wait_timeout: 90
+  listen: Применить новую версию приложения
+
+- name: Сохранить ревизию только после успешного запуска стека
+  ansible.builtin.copy:
+    dest: "{{ lab_application_path }}/.deploy-revision"
+    content: "{{ scraper_deploy_revision }}"
+    owner: root
+    group: root
+    mode: "0644"
+  listen: Применить новую версию приложения

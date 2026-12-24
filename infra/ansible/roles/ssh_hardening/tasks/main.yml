@@ -1,0 +1,41 @@
+---
+- name: Разрешить только вход по ключу и запретить временного пользователя
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/00-quotes-lab.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      PermitRootLogin no
+      PubkeyAuthentication yes
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      AuthenticationMethods publickey
+      DenyUsers lab-bootstrap
+    validate: /usr/sbin/sshd -t -f %s
+  notify: Перечитать конфигурацию SSH
+
+- name: Проверить синтаксис полной конфигурации OpenSSH
+  ansible.builtin.command: /usr/sbin/sshd -t
+  changed_when: false
+
+- name: Прочитать действующую конфигурацию SSH для admin
+  ansible.builtin.command: /usr/sbin/sshd -T -C user=admin,host=localhost,addr=127.0.0.1
+  register: ssh_hardening_effective
+  changed_when: false
+
+- name: Подтвердить настройки SSH до перезагрузки конфигурации
+  ansible.builtin.assert:
+    that:
+      - "'permitrootlogin no' in ssh_hardening_effective.stdout_lines"
+      - "'passwordauthentication no' in ssh_hardening_effective.stdout_lines"
+      - "'kbdinteractiveauthentication no' in ssh_hardening_effective.stdout_lines"
+      - "'authenticationmethods publickey' in ssh_hardening_effective.stdout_lines"
+      - "'denyusers lab-bootstrap' in ssh_hardening_effective.stdout_lines"
+
+- name: Применить проверенные ограничения SSH
+  ansible.builtin.meta: flush_handlers
+
+- name: Проверить доступ администратора через новый SSH-вход
+  ansible.builtin.ping:
+  become: false

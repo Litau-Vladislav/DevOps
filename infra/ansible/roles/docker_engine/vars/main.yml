@@ -1,0 +1,15 @@
+---
+docker_engine_repository: https://download.docker.com/linux/ubuntu
+docker_engine_packages:
+  - containerd.io
+  - docker-ce
+  - docker-ce-cli
+  - docker-buildx-plugin
+  - docker-compose-plugin
+docker_engine_repository_command: >-
+  {{ ['/usr/bin/python3', '-c', lookup('ansible.builtin.file', role_path ~ '/files/check_repository.py'),
+      docker_engine_repository, ansible_facts.distribution_release] + docker_engine_packages }}
+docker_engine_transient_network_error: >-
+  (?i)network is unreachable|no route to host|connection (?:timed out|reset by peer)|temporary failure (?:in name resolution|resolving)|(?:<urlopen error|connection failure:) (?:the read operation )?timed out
+docker_engine_permanent_apt_error: >-
+  (?i)\b(?:401 Unauthorized|403 Forbidden|404 Not Found)\b|certificate verif(?:y|ication) failed|\b(?:NO_PUBKEY|BADSIG|EXPKEYSIG)\b|invalid signature|is (?:not|no longer) signed|hash sum mismatch

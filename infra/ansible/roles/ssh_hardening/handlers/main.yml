@@ -1,0 +1,5 @@
+---
+- name: Перечитать конфигурацию SSH
+  ansible.builtin.service:
+    name: ssh
+    state: reloaded

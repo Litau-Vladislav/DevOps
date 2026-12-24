@@ -1,0 +1,11 @@
+---
+- name: Обновить индексы apt
+  ansible.builtin.command:
+    argv: "{{ docker_engine_repository_command + ['--refresh'] }}"
+    expand_argument_vars: false
+  register: docker_engine_repository_refresh
+  changed_when: docker_engine_repository_refresh.rc == 0
+  until: docker_engine_repository_refresh.rc == 0
+  # Ansible добавляет повторы к первой попытке.
+  retries: 4
+  delay: 5

@@ -1,0 +1,5 @@
+---
+scraper_application_files:
+  - deploy/compose.yaml
+  - deploy/nginx.conf
+  - deploy/redis.conf

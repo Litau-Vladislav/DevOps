@@ -1,0 +1,23 @@
+---
+- name: Создать администратора без доступа к группе docker
+  ansible.builtin.user:
+    name: admin
+    shell: /bin/bash
+    groups: sudo
+    append: false
+    password_lock: true
+
+- name: Настроить sudo для автоматизации под admin
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/90-quotes-admin
+    content: "admin ALL=(ALL) NOPASSWD:ALL\n"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: /usr/sbin/visudo -cf %s
+
+- name: Установить публичный ключ администратора
+  ansible.posix.authorized_key:
+    user: admin
+    key: "{{ lab_public_key }}"
+    exclusive: true

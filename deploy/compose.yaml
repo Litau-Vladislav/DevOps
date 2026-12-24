@@ -1,0 +1,52 @@
+name: quotes-scraper
+services:
+  redis:
+    image: redis:7.4-bookworm
+    pull_policy: never
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
+    volumes:
+      - redis-data:/data
+      - ./redis.conf:/usr/local/etc/redis/redis.conf:ro
+    networks:
+      - queue
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+    restart: unless-stopped
+
+  worker:
+    image: quotes-scraper:lab
+    pull_policy: never
+    command: ["python", "src/worker.py"]
+    init: true
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      RESULTS_DIR: /results
+    volumes:
+      - ../results:/results
+    networks:
+      - default
+      - queue
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:1.28-alpine
+    pull_policy: never
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ../results:/results:ro
+    restart: unless-stopped
+
+volumes:
+  redis-data:
+
+networks:
+  queue:
+    internal: true

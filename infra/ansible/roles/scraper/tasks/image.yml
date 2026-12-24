@@ -1,0 +1,79 @@
+---
+- name: Проверить контрольную сумму образа на сервере
+  ansible.builtin.script:
+    cmd: >-
+      {{ (playbook_dir + "/../../prepare_images.py") | quote }} inspect
+      {{ scraper_image.name | quote }} {{ scraper_platform | quote }}
+    executable: /usr/bin/python3
+  register: scraper_remote_image
+  changed_when: false
+
+- name: Доставить отсутствующий или изменившийся образ
+  when: scraper_image.fingerprint != (scraper_remote_image.stdout | trim)
+  block:
+    - name: Выделить временный файл на управляющем узле
+      delegate_to: localhost
+      become: false
+      ansible.builtin.tempfile:
+        state: file
+        suffix: .tar
+      register: scraper_local_archive
+
+    - name: Экспортировать образ для платформы сервера
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command:
+        argv:
+          - docker
+          - image
+          - save
+          - --platform
+          - "{{ scraper_platform }}"
+          - --output
+          - "{{ scraper_local_archive.path }}"
+          - "{{ scraper_image.name }}"
+      changed_when: true
+
+    - name: Выделить временный файл на диске сервера
+      ansible.builtin.tempfile:
+        state: file
+        path: /var/tmp
+        suffix: .tar
+      register: scraper_remote_archive
+
+    - name: Передать архив по SSH с проверкой контрольной суммы
+      ansible.builtin.copy:
+        src: "{{ scraper_local_archive.path }}"
+        dest: "{{ scraper_remote_archive.path }}"
+        mode: "0600"
+
+    - name: Загрузить образ в Docker Engine сервера
+      ansible.builtin.command:
+        argv: [docker, image, load, --input, "{{ scraper_remote_archive.path }}"]
+      changed_when: true
+      notify: Применить новую версию приложения
+
+    - name: Сверить контрольную сумму после загрузки
+      ansible.builtin.script:
+        cmd: >-
+          {{ (playbook_dir + "/../../prepare_images.py") | quote }} inspect
+          {{ scraper_image.name | quote }} {{ scraper_platform | quote }}
+        executable: /usr/bin/python3
+      changed_when: false
+      register: scraper_loaded_image
+      failed_when: scraper_loaded_image.rc != 0 or scraper_image.fingerprint != (scraper_loaded_image.stdout | trim)
+
+  always:
+    - name: Освободить временный файл управляющего узла
+      delegate_to: localhost
+      become: false
+      ansible.builtin.file:
+        path: "{{ scraper_local_archive.path }}"
+        state: absent
+      when: scraper_local_archive.path is defined
+
+    - name: Освободить временный файл сервера
+      ansible.builtin.file:
+        path: "{{ scraper_remote_archive.path }}"
+        state: absent
+      when: scraper_remote_archive.path is defined
