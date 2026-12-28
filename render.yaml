@@ -1,0 +1,28 @@
+services:
+  # Supervisor запускает API и воркер в одном контейнере.
+  - type: web
+    name: quotes-scraper-web
+    runtime: docker
+    plan: free
+    region: frankfurt
+    branch: feat/cloud-async-service
+    autoDeployTrigger: "off"
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: FRONTEND_ORIGIN
+        value: https://litau-vladislav.github.io
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: quotes-scraper-kv
+          property: connectionString
+
+  - type: keyvalue
+    name: quotes-scraper-kv
+    plan: free
+    region: frankfurt
+    maxmemoryPolicy: noeviction
+    # Подключения идут по внутренней сети Render.
+    ipAllowList: []

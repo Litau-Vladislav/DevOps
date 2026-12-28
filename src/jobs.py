@@ -1,22 +1,18 @@
-"""Отправляет задания и проверяет состояние Redis и опубликованный JSON."""
+"""Создаёт задания и позволяет проверять их состояние в Redis."""
 
 import argparse
-import hashlib
 import json
+import math
 import os
 import time
-from pathlib import Path
-from urllib.error import URLError
-from urllib.parse import urlsplit
-from urllib.request import urlopen
+from uuid import uuid4
 
 from redis import Redis
 
-from storage import read_result, result_paths
+from redis_storage import GROUP, STREAM, create_job, get_job_result, get_job_status
+from storage import JOB_ID_PATTERN
 
-STREAM = "jobs"
-GROUP = "scrapers"
-RESULTS_DIR = Path(os.environ.get("RESULTS_DIR", "/results"))
+PUBLIC_URL = "https://quotes.toscrape.com/scroll"
 FIXTURE_URL = "file:///app/src/fixtures/quotes.html"
 
 
@@ -25,67 +21,75 @@ def connect_redis() -> Redis:
         os.environ.get("REDIS_URL", "redis://redis:6379/0"),
         decode_responses=True,
         socket_connect_timeout=3,
-        socket_timeout=3,
+        socket_timeout=5,
     )
 
 
-def validate_url(url: str) -> str:
-    parsed = urlsplit(url)
-    if url == FIXTURE_URL or (parsed.scheme in {"http", "https"} and parsed.hostname):
+def validate_url(url: str, *, allow_fixture: bool = False) -> str:
+    if url in (PUBLIC_URL, PUBLIC_URL + "/"):
+        return PUBLIC_URL
+    if allow_fixture and url == FIXTURE_URL:
         return url
-    raise ValueError("Укажите HTTP(S) URL или путь к встроенной фикстуре")
+    raise ValueError(f"Допустимый URL: {PUBLIC_URL}")
+
+
+def submit_job(client: Redis, url: str) -> str:
+    """Создаёт задание для публичного запроса и возвращает его идентификатор."""
+    url = validate_url(url)
+    job_id = uuid4().hex
+    create_job(client, job_id, url)
+    return job_id
+
+
+def validate_job_id(job_id: str) -> None:
+    if not JOB_ID_PATTERN.fullmatch(job_id):
+        raise ValueError("Недопустимый идентификатор задания")
 
 
 def send(client: Redis, job_id: str, url: str) -> None:
-    result_paths(RESULTS_DIR, job_id)
-    print(client.xadd(STREAM, {"job_id": job_id, "url": validate_url(url)}))
-
-
-def snapshot(job_id: str) -> dict[str, int | str]:
-    path, temporary_path = result_paths(RESULTS_DIR, job_id)
-    content = read_result(path)
-    if temporary_path.exists():
-        raise ValueError(f"Остался временный файл {temporary_path.name}")
-    return {
-        "sha256": hashlib.sha256(content).hexdigest(),
-        "mtime_ns": path.stat().st_mtime_ns,
-    }
+    validate_job_id(job_id)
+    create_job(client, job_id, validate_url(url, allow_fixture=True))
+    print(job_id)
 
 
 def verify(client: Redis, job_id: str, timeout: float) -> None:
-    if timeout <= 0:
-        raise ValueError("Тайм-аут проверки должен быть положительным")
-    path, _ = result_paths(RESULTS_DIR, job_id)
+    validate_job_id(job_id)
+    if timeout <= 0 or not math.isfinite(timeout):
+        raise ValueError("Тайм-аут проверки должен быть конечным положительным числом")
     deadline = time.monotonic() + timeout
-    last_error = "результат ещё не готов"
-    while (remaining := deadline - time.monotonic()) > 0:
-        try:
-            metadata = snapshot(job_id)
-            with urlopen(f"http://nginx/{path.name}", timeout=min(3, remaining)) as response:
-                http_sha256 = hashlib.sha256(response.read()).hexdigest()
-            if http_sha256 != metadata["sha256"]:
-                raise ValueError("Тело ответа Nginx отличается от локального JSON")
-            if client.xpending(STREAM, GROUP)["pending"]:
-                raise ValueError("В consumer group остались pending-сообщения")
-        except (FileNotFoundError, URLError, TimeoutError, ValueError) as error:
-            last_error = str(error)
-            time.sleep(max(0, min(1, deadline - time.monotonic())))
-        else:
-            print(metadata["sha256"])
+    while time.monotonic() < deadline:
+        state = get_job_status(client, job_id)
+        if time.monotonic() >= deadline:
+            break
+        if state is None:
+            raise SystemExit(f"Задание {job_id} отсутствует в Redis")
+        if state["status"] == "failed":
+            raise SystemExit(f"Задание {job_id} завершилось ошибкой: {state['error']}")
+        if state["status"] == "done":
+            result = get_job_result(client, job_id)
+            if time.monotonic() >= deadline:
+                break
+            if result is None:
+                raise SystemExit(f"Результат задания {job_id} отсутствует в Redis")
+            output = json.dumps(result, ensure_ascii=False)
+            if time.monotonic() >= deadline:
+                break
+            print(output)
             return
-    raise SystemExit(f"Проверка {job_id} завершилась по тайм-ауту: {last_error}")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(1, remaining))
+    raise SystemExit(f"Проверка задания {job_id} завершилась по тайм-ауту")
 
 
 def probe(client: Redis, job_id: str, message_id: str) -> None:
-    path, temporary_path = result_paths(RESULTS_DIR, job_id)
-    pending = client.xpending_range(STREAM, GROUP, message_id, message_id, count=1)
+    validate_job_id(job_id)
     print(json.dumps({
-        "pending": pending,
-        "exists": path.exists(),
-        "temporary_exists": temporary_path.exists(),
-        "matching_files": sorted(item.name for item in RESULTS_DIR.glob(f"*{job_id}*")),
-        "result": snapshot(job_id) if path.exists() else None,
-    }))
+        "pending": client.xpending_range(STREAM, GROUP, message_id, message_id, count=1),
+        "status": get_job_status(client, job_id),
+        "result": get_job_result(client, job_id),
+    }, ensure_ascii=False))
 
 
 def main() -> None:
@@ -103,12 +107,15 @@ def main() -> None:
     command = parser.parse_args()
 
     client = connect_redis()
-    if command.command == "send":
-        send(client, command.job_id, command.url)
-    elif command.command == "verify":
-        verify(client, command.job_id, command.timeout)
-    else:
-        probe(client, command.job_id, command.message_id)
+    try:
+        if command.command == "send":
+            send(client, command.job_id, command.url)
+        elif command.command == "verify":
+            verify(client, command.job_id, command.timeout)
+        else:
+            probe(client, command.job_id, command.message_id)
+    except ValueError as error:
+        parser.exit(1, f"{error}\n")
 
 
 if __name__ == "__main__":

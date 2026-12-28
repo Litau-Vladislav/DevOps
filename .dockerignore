@@ -1,9 +1,14 @@
 *
 !pyproject.toml
 !uv.lock
+!deploy/
+deploy/*
+!deploy/supervisord.conf
 !src/
 src/*
+!src/api.py
 !src/jobs.py
+!src/redis_storage.py
 !src/scraper.py
 !src/storage.py
 !src/worker.py

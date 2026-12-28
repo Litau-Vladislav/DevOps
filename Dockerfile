@@ -16,7 +16,12 @@ RUN playwright install chromium
 
 FROM base AS runtime
 COPY --from=dependencies /app/.venv /app/.venv
-RUN playwright install-deps chromium && rm -rf /var/lib/apt/lists/*
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends supervisor \
+    && playwright install-deps chromium \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=dependencies /ms-playwright /ms-playwright
 COPY src/ ./src/
-CMD ["python", "src/scraper.py"]
+COPY deploy/supervisord.conf /etc/supervisor/supervisord.conf
+EXPOSE 8000
+CMD ["/usr/bin/supervisord", "-c", "/etc/supervisor/supervisord.conf"]

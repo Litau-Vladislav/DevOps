@@ -24,8 +24,9 @@ def build_revision(root: Path) -> str:
     """Учитываем только разрешённые файлы контекста и инструкции сборки."""
     digest = hashlib.sha256()
     inputs = [
-        ".dockerignore", "Dockerfile", "pyproject.toml", "uv.lock", "src/fixtures/quotes.html",
-        "src/jobs.py", "src/scraper.py", "src/storage.py", "src/worker.py",
+        ".dockerignore", "Dockerfile", "deploy/supervisord.conf", "pyproject.toml", "uv.lock",
+        "src/api.py", "src/fixtures/quotes.html", "src/jobs.py", "src/redis_storage.py",
+        "src/scraper.py", "src/storage.py", "src/worker.py",
     ]
     for name in inputs:
         digest.update(name.encode() + b"\0")

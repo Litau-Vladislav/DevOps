@@ -2,6 +2,8 @@
 __pycache__/
 *.py[cod]
 out/
+/frontend/node_modules/
+/frontend/dist/
 .env
 .env.*
 !.env.example
