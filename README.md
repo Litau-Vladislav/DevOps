@@ -23,10 +23,10 @@ GET статус или результат ← FastAPI ← Redis Hash
 
 1. Откройте `/health` на публичном адресе и проверьте ответ `200` с `{"status":"ok"}`. Это подтверждает доступность API. На Free после простоя первый запрос может ждать пробуждения около минуты. [Ограничения Render Free](https://render.com/docs/free).
 2. Откройте `/docs`. В Swagger UI выполните `POST /jobs` с телом `{"url":"https://quotes.toscrape.com/scroll"}`. Ожидается `202` и `job_id`. Повторяйте `GET /jobs/{job_id}` с этим идентификатором раз в несколько секунд. При `done` выполните `GET /jobs/{job_id}/result` и проверьте массив цитат. При `failed` посмотрите поле `error` и журналы.
-3. Проверьте CORS отдельным preflight-запросом. Swagger UI открыт на домене API и сам эту настройку не проверяет. Подставьте фактический адрес Web в `API_URL`. Ожидаются `200` и заголовок `Access-Control-Allow-Origin: https://litau-vladislav.github.io`. С другим origin этот заголовок должен отсутствовать.
+3. Проверьте CORS отдельным preflight-запросом. Swagger UI открыт на домене API и сам эту настройку не проверяет. Если адрес Web изменился, обновите `API_URL`. Ожидаются `200` и заголовок `Access-Control-Allow-Origin: https://litau-vladislav.github.io`. Повторите запрос с `Origin: https://example.com` и проверьте, что заголовок `Access-Control-Allow-Origin` отсутствует.
 
    ```bash
-   API_URL=https://your-service.onrender.com
+   API_URL=https://quotes-scraper-web.onrender.com
    curl -i -X OPTIONS "${API_URL}/jobs" \
      -H 'Origin: https://litau-vladislav.github.io' \
      -H 'Access-Control-Request-Method: POST' \
@@ -35,7 +35,9 @@ GET статус или результат ← FastAPI ← Redis Hash
 
 4. Если сборка или проверка `/health` не проходит, откройте **Events** и журнал конкретного деплоя. В **Logs** Web проверьте запуск процессов Supervisor `api` и `worker`. При ответе `503` проверьте состояние Key Value и ссылку `REDIS_URL` в Dashboard. Если задача зависла или завершилась с ошибкой, ищите её `job_id` в журнале воркера. [Журналы Render](https://render.com/docs/logging).
 
-Первый облачный деплой и его проверки предстоят. Текущая цель `make deploy` относится к сценарию Ubuntu VM, описанному ниже.
+Первый деплой API на Render выполнен. При проверке через Swagger задание для `https://quotes.toscrape.com/scroll` вернуло 100 цитат. Preflight подтвердил доступ с `https://litau-vladislav.github.io` и отсутствие разрешающего заголовка для постороннего origin. [Публичный API](https://quotes-scraper-web.onrender.com).
+
+Текущая цель `make deploy` относится к сценарию Ubuntu VM, описанному ниже.
 
 ## Локальный запуск API и воркера
 
@@ -135,6 +137,20 @@ VITE_API_URL=https://api.example.com npm --userconfig=/dev/null run build
 ```
 
 Замените `https://api.example.com` фактическим адресом. Команда проверяет типы и создаёт `frontend/dist/` со ссылками на ресурсы под `/DevOps/` для публикации на GitHub Pages. У API для этого сайта должен быть разрешён origin `https://litau-vladislav.github.io`.
+
+### Публикация на GitHub Pages
+
+Настройте репозиторий `Litau-Vladislav/DevOps` перед первым push с workflow в ветку `feat/cloud-async-service`. [Файл workflow](.github/workflows/pages.yml).
+
+1. В **Settings → Pages → Build and deployment → Source** выберите **GitHub Actions**. [Источник публикации GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site).
+2. Откройте **Settings → Secrets and variables → Actions → Variables → New repository variable**. Создайте `VITE_API_URL` со значением `https://quotes-scraper-web.onrender.com`. Workflow берёт адрес из `vars.VITE_API_URL` и передаёт его в сборку Vite. Этот адрес попадает в публичный JavaScript. После изменения адреса нужна новая сборка и публикация. [Переменные GitHub Actions](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-variables#creating-configuration-variables-for-a-repository).
+3. Если правила среды `github-pages` ограничивают ветки, откройте **Settings → Environments → github-pages → Deployment branches and tags**. В режиме **Selected branches and tags** добавьте правило типа **Branch** с именем `feat/cloud-async-service`. Если среда ещё не появилась, GitHub создаст её при первом запуске задания публикации. При отказе по правилу ветки настройте среду и повторите запуск. [Настройка среды деплоя](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments).
+
+Workflow запускается при push в `feat/cloud-async-service`, если изменились файлы в `frontend/` или `.github/workflows/pages.yml`. Он запускает тесты, проверяет типы, собирает `frontend/dist/` и публикует его через среду `github-pages`. Когда файл workflow появится в ветке по умолчанию, будет доступен ручной запуск. В **Actions → Публикация frontend на GitHub Pages → Run workflow** выберите `feat/cloud-async-service` и запустите workflow. [Ручной запуск workflow](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow).
+
+После успешной сборки и публикации откройте адрес из задания деплоя в **Actions** и сверьте его с ожидаемым адресом. [Сайт проекта](https://litau-vladislav.github.io/DevOps/).
+
+Отправьте через форму `https://quotes.toscrape.com/scroll`. В браузере во вкладке **Network** проверьте `POST /jobs` со статусом `202`, запросы `GET /jobs/{job_id}` и итоговый `GET /jobs/{job_id}/result` к API на Render. После `done` должны отобразиться цитаты без перезагрузки страницы.
 
 ## HTTP API
 

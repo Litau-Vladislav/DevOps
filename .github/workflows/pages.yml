@@ -1,0 +1,82 @@
+name: Публикация frontend на GitHub Pages
+
+"on":
+  push:
+    branches:
+      - feat/cloud-async-service
+    paths:
+      - frontend/**
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Проверка и сборка frontend
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - name: Проверить адрес API
+        env:
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+        run: |
+          if [[ -z "${VITE_API_URL//[[:space:]]/}" ]]; then
+            echo "::error::Укажите публичный HTTPS-адрес API в переменной репозитория VITE_API_URL."
+            exit 1
+          fi
+
+      - name: Получить исходники
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Настроить GitHub Pages
+        uses: actions/configure-pages@v6
+
+      - name: Подготовить Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Установить зависимости
+        working-directory: frontend
+        run: npm ci
+
+      - name: Запустить тесты
+        working-directory: frontend
+        run: npm test
+
+      - name: Проверить типы и собрать сайт
+        working-directory: frontend
+        env:
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+        run: npm run build
+
+      - name: Загрузить артефакт GitHub Pages
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: frontend/dist
+
+  deploy:
+    name: Публикация сайта
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Опубликовать сайт
+        id: deployment
+        uses: actions/deploy-pages@v5
