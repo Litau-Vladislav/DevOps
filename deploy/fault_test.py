@@ -96,7 +96,7 @@ def crash_and_recover(phase: str, outcome: str) -> None:
 
 def main() -> None:
     active = set(compose("ps", "--status", "running", "--services").splitlines())
-    require({"redis", "worker", "nginx"} <= active, "Сначала выполните make deploy")
+    require({"redis", "worker", "nginx"} <= active, "Сначала выполните make vm-deploy")
     crash_and_recover("before-write", "written")
     crash_and_recover("after-write", "reused")
 

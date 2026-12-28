@@ -1,25 +1,39 @@
 .DEFAULT_GOAL := help
 ifeq ($(origin PYTHON),undefined)
-test: private PYTHON = $(or $(wildcard .venv/bin/python),python3)
+test-python lint smoke deploy: private PYTHON = $(or $(wildcard .venv/bin/python),python3)
 endif
 PYTHON ?= python3
 UV ?= uv
+NPM ?= npm
+YAMLLINT ?= $(or $(firstword $(wildcard .venv/bin/yamllint .venv-devops/bin/yamllint)),yamllint)
+API_URL ?= https://quotes-scraper-web.onrender.com
+SMOKE_TIMEOUT ?= 180
 URL ?= https://quotes.toscrape.com/scroll
 VERIFY_TIMEOUT ?= 180
 QUOTES_URL ?= https://quotes.toscrape.com/scroll
 OUTPUT_FILE ?= out/result.json
-export URL JOB_ID VERIFY_TIMEOUT QUOTES_URL OUTPUT_FILE
+export URL JOB_ID VERIFY_TIMEOUT QUOTES_URL OUTPUT_FILE API_URL SMOKE_TIMEOUT
 
 ANSIBLE_DIR := $(CURDIR)/infra/ansible
 export ANSIBLE_CONFIG := $(ANSIBLE_DIR)/ansible.cfg
 PLAYBOOKS := $(wildcard infra/ansible/playbooks/*.yml)
 DEV_COMPOSE := docker compose --env-file /dev/null --project-name quotes-cloud-dev -f deploy/compose.dev.yaml
+FRONTEND_NPM := $(NPM) --userconfig=/dev/null --prefix frontend
 
-.PHONY: help setup provision deploy run verify fault-test destroy ci test run-local
-.PHONY: dev dev-config dev-ps dev-logs dev-status dev-ready dev-top dev-stats dev-limits dev-stop
+.PHONY: help install dev lint test test-python test-frontend deploy smoke logs clean
+.PHONY: setup provision vm-deploy run verify fault-test destroy ci run-local
+.PHONY: dev-backend dev-config dev-ps dev-logs dev-status dev-ready dev-top dev-stats dev-limits dev-stop
 
 help:
-	@printf '%s\n' 'make dev         собрать и запустить локальные API, воркер и Valkey' \
+	@printf '%s\n' 'make install     установить зависимости Python и frontend по lock-файлам' \
+		'make dev         запустить API, воркер, Valkey и Vite' \
+		'make lint        проверить YAML, синтаксис Python и типы TypeScript' \
+		'make test        запустить unit-тесты Python и frontend' \
+		'make deploy      запросить развёртывание API через Render Deploy Hook' \
+		'make smoke       проверить полный HTTP-сценарий (API_URL, SMOKE_TIMEOUT)' \
+		'make logs        смотреть журналы локальных сервисов' \
+		'make clean       удалить сборку frontend и кэш байткода Python' \
+		'make dev-backend собрать и запустить локальные API, воркер и Valkey' \
 		'make dev-config  вывести итоговую конфигурацию локального Compose' \
 		'make dev-ps      показать состояние локальных контейнеров' \
 		'make dev-logs    смотреть журналы локальных сервисов' \
@@ -31,19 +45,25 @@ help:
 		'make dev-stop    остановить локальные сервисы (DEV_SERVICE=web только Web)' \
 		'make setup       установить коллекции Ansible' \
 		'make provision   создать и настроить VM' \
-		'make deploy      собрать и запустить сервисы' \
+		'make vm-deploy   собрать и запустить сервисы на VM' \
 		'make run         отправить одно задание' \
 		'make verify      проверить последний или указанный JOB_ID' \
 		'make fault-test  проверить восстановление воркера' \
 		'make destroy     удалить VM лабораторной и её локальные данные' \
-		'make ci          выполнить проверки без VM' \
-		'make test        запустить локальные unit-тесты' \
+		'make ci          выполнить проверки сценария VM без развёртывания' \
 		'make run-local   собрать цитаты без VM и Redis'
+
+install:
+	$(UV) sync --locked --group dev
+	$(FRONTEND_NPM) ci --no-audit --no-fund
 
 dev-config:
 	$(DEV_COMPOSE) config
 
-dev:
+dev: dev-backend
+	$(FRONTEND_NPM) run dev
+
+dev-backend:
 	$(DEV_COMPOSE) up --build --detach --wait --wait-timeout 120
 	$(DEV_COMPOSE) exec -T -e PYTHONPATH=/app/src web python -B - < deploy/check_dev.py
 
@@ -52,6 +72,8 @@ dev-ps:
 
 dev-logs:
 	$(DEV_COMPOSE) logs --follow --tail=100
+
+logs: dev-logs
 
 dev-status:
 	$(DEV_COMPOSE) exec -T web supervisorctl -c /etc/supervisor/supervisord.conf status api worker
@@ -67,7 +89,7 @@ dev-stats:
 
 dev-limits:
 	@set -eu; container_id=$$($(DEV_COMPOSE) ps -q web); \
-		test -n "$$container_id" || { printf '%s\n' 'Сначала запустите make dev.' >&2; exit 1; }; \
+		test -n "$$container_id" || { printf '%s\n' 'Сначала запустите make dev или make dev-backend.' >&2; exit 1; }; \
 		docker inspect --format 'NanoCpus={{.HostConfig.NanoCpus}} Memory={{.HostConfig.Memory}} MemorySwap={{.HostConfig.MemorySwap}}' "$$container_id"
 
 dev-stop:
@@ -76,18 +98,41 @@ dev-stop:
 setup:
 	ansible-galaxy collection install -r infra/ansible/requirements.yml
 
-provision deploy run verify fault-test destroy:
+provision run verify fault-test destroy:
 	$(PYTHON) infra/lab.py $@
 
-test:
+vm-deploy:
+	$(PYTHON) infra/lab.py deploy
+
+deploy:
+	$(PYTHON) -B deploy/render_deploy.py
+
+smoke:
+	$(PYTHON) -B -m deploy.smoke
+
+lint:
+	$(YAMLLINT) .github/workflows infra/cloud-init.yaml infra/ansible deploy/compose.yaml deploy/compose.dev.yaml render.yaml
+	$(PYTHON) -B -c 'from pathlib import Path; import sys; [compile(path.read_bytes(), str(path), "exec") for directory in sys.argv[1:] for path in Path(directory).rglob("*.py")]' src tests deploy infra
+	$(FRONTEND_NPM) run typecheck
+
+test: test-python test-frontend
+
+test-python:
 	PYTHONPATH=src $(PYTHON) -B -m unittest discover -s tests -v
+
+test-frontend:
+	$(FRONTEND_NPM) test
+
+clean:
+	rm -rf -- frontend/dist
+	find src tests deploy infra -type d -name __pycache__ -prune -exec rm -rf -- {} +
 
 run-local:
 	$(UV) sync --locked
 	$(UV) run --locked --no-sync playwright install chromium
 	$(UV) run --locked --no-sync python src/scraper.py
 
-ci: setup test
+ci: setup test-python
 	yamllint .github/workflows infra/cloud-init.yaml infra/ansible deploy/compose.yaml
 	ansible-lint $(PLAYBOOKS)
 	@set -eu; for playbook in $(PLAYBOOKS); do \
