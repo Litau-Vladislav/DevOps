@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 ifeq ($(origin PYTHON),undefined)
-test-python lint smoke deploy: private PYTHON = $(or $(wildcard .venv/bin/python),python3)
+test-python test-integration lint smoke deploy: private PYTHON = $(or $(wildcard .venv/bin/python),python3)
 endif
 PYTHON ?= python3
 UV ?= uv
@@ -20,7 +20,7 @@ PLAYBOOKS := $(wildcard infra/ansible/playbooks/*.yml)
 DEV_COMPOSE := docker compose --env-file /dev/null --project-name quotes-cloud-dev -f deploy/compose.dev.yaml
 FRONTEND_NPM := $(NPM) --userconfig=/dev/null --prefix frontend
 
-.PHONY: help install dev lint test test-python test-frontend deploy smoke logs clean
+.PHONY: help install dev lint test test-python test-frontend test-integration deploy smoke logs clean
 .PHONY: setup provision vm-deploy run verify fault-test destroy ci run-local
 .PHONY: dev-backend dev-config dev-ps dev-logs dev-status dev-ready dev-top dev-stats dev-limits dev-stop
 
@@ -29,6 +29,7 @@ help:
 		'make dev         запустить API, воркер, Valkey и Vite' \
 		'make lint        проверить YAML, синтаксис Python и типы TypeScript' \
 		'make test        запустить unit-тесты Python и frontend' \
+		'make test-integration проверить Redis Streams и Lua на тестовой БД 15' \
 		'make deploy      запросить развёртывание API через Render Deploy Hook' \
 		'make smoke       проверить полный HTTP-сценарий (API_URL, SMOKE_TIMEOUT)' \
 		'make logs        смотреть журналы локальных сервисов' \
@@ -50,7 +51,7 @@ help:
 		'make verify      проверить последний или указанный JOB_ID' \
 		'make fault-test  проверить восстановление воркера' \
 		'make destroy     удалить VM лабораторной и её локальные данные' \
-		'make ci          выполнить проверки сценария VM без развёртывания' \
+		'make ci          проверить сценарии VM и облака без развёртывания' \
 		'make run-local   собрать цитаты без VM и Redis'
 
 install:
@@ -123,6 +124,9 @@ test-python:
 test-frontend:
 	$(FRONTEND_NPM) test
 
+test-integration:
+	TEST_LOCAL_REDIS=1 PYTHONPATH=src $(PYTHON) -B -m unittest discover -s tests -p test_redis_storage.py -v
+
 clean:
 	rm -rf -- frontend/dist
 	find src tests deploy infra -type d -name __pycache__ -prune -exec rm -rf -- {} +
@@ -133,10 +137,11 @@ run-local:
 	$(UV) run --locked --no-sync python src/scraper.py
 
 ci: setup test-python
-	yamllint .github/workflows infra/cloud-init.yaml infra/ansible deploy/compose.yaml
+	$(YAMLLINT) .github/workflows infra/cloud-init.yaml infra/ansible deploy/compose.yaml deploy/compose.dev.yaml render.yaml
 	ansible-lint $(PLAYBOOKS)
 	@set -eu; for playbook in $(PLAYBOOKS); do \
 		ansible-playbook -i infra/ansible/inventories/hosts.example.yml --syntax-check "$$playbook"; \
 	done
 	docker compose -f deploy/compose.yaml config --quiet
+	$(DEV_COMPOSE) config --quiet
 	$(UV) lock --check
