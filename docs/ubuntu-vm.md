@@ -77,4 +77,10 @@ Redis хранит AOF в отдельном томе Compose. Порт Redis д
 
 Во втором сценарии JSON существует уже в момент сбоя, а Redis всё ещё ждёт подтверждения. При восстановлении воркер валидирует имеющийся файл и подтверждает исходное сообщение. Каждый сценарий дополнительно отправляет новое сообщение с тем же `job_id`. Проверка сопоставляет Redis ID в журнале и подтверждает, что существует один файл с исходным SHA-256 и временем изменения.
 
-Для защиты лабораторной подготовьте открытый PR из `feat/ansible-server` в `main` и приложите результаты повторных `make provision`, `make vm-deploy` и сценариев `make run`, `make verify`, `make fault-test`. CI запускается через `make ci`.
+Для защиты лабораторной подготовьте открытый PR из `feat/ansible-server` в `main` и приложите результаты повторных `make provision`, `make vm-deploy` и сценариев `make run`, `make verify`, `make fault-test`.
+
+## Проверки CI
+
+`make vm-ci` запускает Python-тесты и проверяет YAML в `.github/workflows/ci.yml`, `infra/cloud-init.yaml`, `infra/ansible/` и `deploy/compose.yaml`. Цель также выполняет линтинг и проверку синтаксиса playbook Ansible с примером inventory, проверяет конфигурацию Compose и актуальность `uv.lock`. Для проверки требуются зависимости Python из группы `dev`, Ansible Core, `ansible-lint`, Docker Compose v2 и uv. Цель устанавливает коллекции из `requirements.yml` с повторными попытками при сбое Ansible Galaxy. Виртуальная машина для этих проверок не нужна.
+
+[Workflow для Ubuntu VM](../.github/workflows/ci.yml) вызывает `make vm-ci` при push в `main` или `feat/ansible-deploy` и при pull request в `main`, если изменились файлы VM из фильтра `paths`. При изменении только общих файлов, например `Makefile`, для проверки целей VM выполните `make vm-ci` вручную. Облачные проверки описаны в [README](../README.md#локальные-тесты-и-ci).

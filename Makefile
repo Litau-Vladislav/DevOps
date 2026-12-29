@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 ifeq ($(origin PYTHON),undefined)
-test-python test-integration lint smoke deploy: private PYTHON = $(or $(wildcard .venv/bin/python),python3)
+ci test-python test-integration lint smoke deploy: private PYTHON = $(or $(wildcard .venv/bin/python),python3)
 endif
 PYTHON ?= python3
 UV ?= uv
@@ -21,7 +21,7 @@ DEV_COMPOSE := docker compose --env-file /dev/null --project-name quotes-cloud-d
 FRONTEND_NPM := $(NPM) --userconfig=/dev/null --prefix frontend
 
 .PHONY: help install dev lint test test-python test-frontend test-integration deploy smoke logs clean
-.PHONY: setup provision vm-deploy run verify fault-test destroy ci run-local
+.PHONY: setup provision vm-deploy run verify fault-test destroy ci vm-ci run-local
 .PHONY: dev-backend dev-config dev-ps dev-logs dev-status dev-ready dev-top dev-stats dev-limits dev-stop
 
 help:
@@ -51,7 +51,8 @@ help:
 		'make verify      проверить последний или указанный JOB_ID' \
 		'make fault-test  проверить восстановление воркера' \
 		'make destroy     удалить VM лабораторной и её локальные данные' \
-		'make ci          проверить сценарии VM и облака без развёртывания' \
+		'make ci          проверить облачный backend без развёртывания' \
+		'make vm-ci       проверить Ansible и конфигурацию VM без развёртывания' \
 		'make run-local   собрать цитаты без VM и Redis'
 
 install:
@@ -148,12 +149,17 @@ run-local:
 	$(UV) run --locked --no-sync playwright install chromium
 	$(UV) run --locked --no-sync python src/scraper.py
 
-ci: setup test-python
-	$(YAMLLINT) .github/workflows infra/cloud-init.yaml infra/ansible deploy/compose.yaml deploy/compose.dev.yaml render.yaml
+ci: test-python
+	$(PYTHON) -B -c "import fastapi.testclient, httpx, redis"
+	$(YAMLLINT) .github/workflows/cloud-ci.yml .github/workflows/pages.yml deploy/compose.dev.yaml render.yaml
+	$(DEV_COMPOSE) config --quiet
+	$(UV) lock --check
+
+vm-ci: setup test-python
+	$(YAMLLINT) .github/workflows/ci.yml infra/cloud-init.yaml infra/ansible deploy/compose.yaml
 	ansible-lint $(PLAYBOOKS)
 	@set -eu; for playbook in $(PLAYBOOKS); do \
 		ansible-playbook -i infra/ansible/inventories/hosts.example.yml --syntax-check "$$playbook"; \
 	done
 	docker compose -f deploy/compose.yaml config --quiet
-	$(DEV_COMPOSE) config --quiet
 	$(UV) lock --check

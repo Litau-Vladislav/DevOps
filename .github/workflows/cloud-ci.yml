@@ -1,0 +1,70 @@
+name: Облачный CI
+
+"on":
+  push:
+    branches:
+      - main
+      - feat/cloud-async-service
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Проверки облачного backend
+    runs-on: ubuntu-latest
+    steps:
+      - name: Получить исходники
+        uses: actions/checkout@v4
+
+      - name: Подготовить Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Подготовить uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.15"
+
+      - name: Установить зависимости проекта для тестов
+        run: uv sync --locked --group dev
+
+      - name: Запустить проверки проекта
+        run: make ci PYTHON=.venv/bin/python
+
+  valkey:
+    name: Интеграционные тесты Valkey
+    runs-on: ubuntu-latest
+    services:
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports:
+          - "6379:6379"
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - name: Получить исходники
+        uses: actions/checkout@v4
+
+      - name: Подготовить Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Подготовить uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.15"
+
+      - name: Установить зависимости проекта для тестов
+        run: uv sync --locked --group dev
+
+      - name: Запустить интеграционные тесты
+        run: make test-integration PYTHON=.venv/bin/python
