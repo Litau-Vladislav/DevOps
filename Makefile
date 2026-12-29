@@ -97,7 +97,19 @@ dev-stop:
 	$(DEV_COMPOSE) stop $(DEV_SERVICE)
 
 setup:
-	ansible-galaxy collection install -r infra/ansible/requirements.yml
+	@attempt=1; \
+	while :; do \
+		status=0; \
+		output=$$(ansible-galaxy collection install -r infra/ansible/requirements.yml 2>&1) || status=$$?; \
+		printf '%s\n' "$$output"; \
+		if [ "$$status" -eq 0 ]; then exit 0; fi; \
+		if [ "$$attempt" -eq 3 ] || ! printf '%s\n' "$$output" | grep -Eq 'HTTP Code: (502|503|504)([^0-9]|$$)'; then \
+			exit "$$status"; \
+		fi; \
+		attempt=$$((attempt + 1)); \
+		printf 'Временная ошибка Ansible Galaxy. Попытка %s из 3 через 5 секунд.\n' "$$attempt" >&2; \
+		sleep 5; \
+	done
 
 provision run verify fault-test destroy:
 	$(PYTHON) infra/lab.py $@
